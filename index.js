@@ -35,7 +35,9 @@ switch (await select([
     '同步地图',
     '列出地图',
     '增加地图',
+    '增加所有地图',
     '删除地图',
+    '删除所有地图',
     '导出地图列表',
     '退出',
 ], '选择要执行的操作')) {
@@ -64,8 +66,19 @@ switch (await select([
         }
         break;
     }
+    case '增加所有地图': {
+        await addRequiredMaps(true)
+        if (await confirm('要现在就进行同步吗？')) {
+            await sync();
+        }
+        break;
+    }
     case '删除地图': {
         await removeRequiredMaps()
+        break;
+    }
+    case '删除所有地图': {
+        await removeRequiredMaps(true)
         break;
     }
     case '导出地图列表': {

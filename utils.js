@@ -154,14 +154,14 @@ export async function putMetadata(metadata) {
     })
 }
 
-export async function addRequiredMaps() {
+export async function addRequiredMaps(all = false) {
     let metadata = await getMetadata()
     let maps = metadata.required_map_keys
 
     console.log('加载中...');
     const mapList = await getMapList();
 
-    metadata.required_map_keys = maps.concat(await multiSelect(
+    metadata.required_map_keys = all ? mapList.map(e => e.Key) : maps.concat(await multiSelect(
         mapList.map(e => `${(e.Size / 1024 / 1024).toFixed(2)}Mib\t\u200b${e.Key}`)
             .filter(e => !maps.includes(e.split('\u200b')[1]))
     ).then(e => e.map(e => e.split('\u200b')[1])))
@@ -171,14 +171,14 @@ export async function addRequiredMaps() {
     await putMetadata(metadata)
 }
 
-export async function removeRequiredMaps() {
+export async function removeRequiredMaps(all = false) {
     let metadata = await getMetadata()
     if (!metadata.required_map_keys.length) {
         console.log('没有可供删除的地图');
         return;
     }
 
-    let mapsToRemove = await multiSelect([...metadata.required_map_keys])
+    let mapsToRemove = all ? [...metadata.required_map_keys] : await multiSelect([...metadata.required_map_keys])
 
     for (let i = 0; i < mapsToRemove.length; i++) {
         const map = mapsToRemove[i];
@@ -209,6 +209,12 @@ export async function getMapList() {
         throw new Error(`Failed to fetch map list: ${r.status}`);
     }
     return r.message;
+}
+
+export async function getCompressWhiteList() {
+    let r = await fetch(`${config.s3Endpoint}/metadata/map/compressWhitelist.txt`).then(r => r.text());
+    r = r.split('\n').filter(e => /^【map】/.test(e));
+    return r;
 }
 
 /**

@@ -5,7 +5,7 @@ const __dirname = path.dirname(__filename);
 
 const config = {
     l4d2ListEndpoint: 'https://api.kitasoda.com',
-    s3Endpoint: 'https://kita.tos-cn-shanghai.bytepluses.com.cn',
+    s3Endpoint: 'https://attachment.obs.cn-hz1.ctyun.cn',
     files: {
         metadataFilePath: path.join(__dirname, 'metadata', 'metadata.json'),
         mapPath: path.join(__dirname, '../left4dead2/addons/workshop'),

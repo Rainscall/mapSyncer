@@ -8,14 +8,14 @@
   "downloaded_maps": [
     {
       "key": "maps/【Map】17号城市 City 17.zip",
-      "lastModified": "2025-04-02T03:30:02.000Z",
+      "ETag": "e2wgrhtgegrhterht",
       "extractedFiles": [
         "【Map】17号城市 City 17.vpk"
       ]
     },
     {
       "key": "maps/【Map】Divine Cybermancy 异度神兆.zip",
-      "lastModified": "2025-04-02T03:30:02.000Z",
+      "ETag": "e2wgrhtgegrhterht",
       "extractedFiles": [
         "【Map】Divine Cybermancy 异度神兆.vpk",
         "【Map】Divine Cybermancy 异度神兆2.vpk",
@@ -29,7 +29,7 @@
     },
     {
       "key": "maps/【Map】万里 Wanli.zip",
-      "lastModified": "2025-04-02T03:30:05.000Z",
+      "ETag": "e2wgrhtgegrhterht",
       "extractedFiles": [
         "【Map】万里 Wanli.vpk"
       ]

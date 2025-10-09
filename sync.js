@@ -20,8 +20,8 @@ export async function sync() {
         mapsToDownload
             .filter(e => mapList.map(e => e.Key).includes(e) &&
                 mapList.find(item => item.Key === e)
-                    .LastModified !== downloadedMaps
-                        ?.find(item => item.key === e)?.lastModified);
+                    .ETag !== downloadedMaps
+                        ?.find(item => item.key === e)?.ETag);
 
     if (!mapsToDownload.length) {
         console.log('无需进行同步')
@@ -43,7 +43,7 @@ export async function sync() {
 
         mapsToDownload[i] = {
             key,
-            lastModified: mapList.find(e => e.Key === key).LastModified,
+            ETag: mapList.find(e => e.Key === key).ETag,
             extractedFiles: await getZipFileNamesFromUrl(`${config.s3Endpoint}/${key}`),
         }
     }
