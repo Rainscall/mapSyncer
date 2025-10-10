@@ -19,7 +19,7 @@ export async function sync() {
     mapsToDownload =
         mapsToDownload
             .filter(e => mapList.map(e => e.Key).includes(e) &&
-                mapList.find(item => item.Key === e)
+                mapList.find(item => item.ETag !== null && item.Key === e)
                     .ETag !== downloadedMaps
                         ?.find(item => item.key === e)?.ETag);
 

@@ -1,4 +1,4 @@
-import { getMetadata, putMetadata, getMapList, confirm } from "./utils.js";
+import { getMetadata, putMetadata, getMapList, confirm, removeRequiredMaps } from "./utils.js";
 
 let metadata = await getMetadata();
 if (!metadata.downloaded_maps.length || metadata.downloaded_maps[0].ETag) {
@@ -15,7 +15,15 @@ const mapList = await getMapList();
 for (let i = 0; i < metadata.downloaded_maps.length; i++) {
     const e = metadata.downloaded_maps[i];
     e.lastModified = void 0;
-    e.ETag = mapList.find(i => i.Key == e.key).ETag
+    let profile = mapList.find(i => i.Key == e.key);
+    if (!profile) {
+        if (await confirm(`未找到 ${e.key.split('】')[1].replace('.zip', '')}，是否删除？`)) {
+            await removeRequiredMaps(false, [e.key])
+        }
+        e.ETag = null
+    } else {
+        e.ETag = profile.ETag
+    }
 }
 
 console.log(metadata);

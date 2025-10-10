@@ -171,14 +171,14 @@ export async function addRequiredMaps(all = false) {
     await putMetadata(metadata)
 }
 
-export async function removeRequiredMaps(all = false) {
+export async function removeRequiredMaps(all = false, maps = []) {
     let metadata = await getMetadata()
     if (!metadata.required_map_keys.length) {
         console.log('没有可供删除的地图');
         return;
     }
 
-    let mapsToRemove = all ? [...metadata.required_map_keys] : await multiSelect([...metadata.required_map_keys])
+    let mapsToRemove = maps.length ? maps : all ? [...metadata.required_map_keys] : await multiSelect([...metadata.required_map_keys])
 
     for (let i = 0; i < mapsToRemove.length; i++) {
         const map = mapsToRemove[i];
