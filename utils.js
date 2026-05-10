@@ -4,6 +4,7 @@ import fsc from 'fs';
 import path from "path";
 import enquirer from "enquirer";
 import Table from 'cli-table3';
+import { requestProofOfWork } from "./powClient.js";
 
 /**
  * 将一个字符串数组以表格形式打印到终端，并最大化利用横向空间。
@@ -127,7 +128,8 @@ export async function initMetadataFile() {
     if (!fsc.existsSync(config.files.metadataFilePath)) {
         await fs.writeFile(config.files.metadataFilePath, JSON.stringify({
             required_map_keys: [],
-            downloaded_maps: []
+            downloaded_maps: [],
+            s3Endpoint: "CN",
         }, null, 2), {
             encoding: 'utf-8',
             flag: 'wx'
@@ -204,18 +206,18 @@ export async function removeRequiredMaps(all = false, maps = []) {
 }
 
 export async function getMapList() {
-    let r = await fetch(`${config.l4d2ListEndpoint}/storage/list/maps`).then(r => r.json());
+    let { nonce, salt } = await requestProofOfWork('listStorage');
+    let r = await fetch(`${config.l4d2ListEndpoint}/storage/list/maps?salt=${salt}&nonce=${nonce}`, {
+        headers: {
+            'User-Agent': 'MapSyncer',
+        }
+    }).then(r => r.json());
     if (r.status !== 'SUCCESS') {
         throw new Error(`Failed to fetch map list: ${r.status}`);
     }
     return r.message;
 }
 
-export async function getCompressWhiteList() {
-    let r = await fetch(`${config.s3Endpoint}/metadata/map/compressWhitelist.txt`).then(r => r.text());
-    r = r.split('\n').filter(e => /^【map】/.test(e));
-    return r;
-}
 
 /**
        * 通过远程读取ZIP文件的末尾部分来获取其内部的文件名列表。
