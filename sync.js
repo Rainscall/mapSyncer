@@ -5,7 +5,7 @@ import path from "path";
 import fetch from "node-fetch";
 import unzipper from "unzipper";
 import il from 'iconv-lite';
-import { processVpk } from "./vpkProcessor.js";
+import { mergeVpks, processVpk } from "./vpkProcessor.js";
 import { requestProofOfWork } from "./powClient.js";
 
 export async function sync() {
@@ -93,7 +93,7 @@ export async function sync() {
 
         // 3. 解压并收集解压出的文件名
         console.log('下载完成，正在解压');
-        const extractedFiles = [];
+        let extractedFiles = [];
 
         await new Promise((resolve, reject) => {
             fs.createReadStream(zipFilePath)
@@ -110,11 +110,17 @@ export async function sync() {
 
         // 删除 ZIP 文件
         await fs.promises.rm(zipFilePath);
+        console.log(`解压完成`);
+
+        let nonVpkFiles = extractedFiles.filter(e => !/\.vpk$/i.test(e))
+        extractedFiles = extractedFiles.filter(e => /\.vpk$/i.test(e))
+
+        nonVpkFiles.forEach(e => {
+            fs.promises.rm(path.join(config.files.mapPath, e)).catch(e => { console.log('[WARN] 未能删除非 VPK 文件 ' + e) })
+        })
 
         // 4. 处理 .vpk 文件（从解压出的文件名中筛选）
         for (const file of extractedFiles) {
-            if (!/\.vpk$/i.test(file)) continue;
-
             const tempFilePath = path.join(config.files.mapPath, `#temp#${file}`);
             const finalFilePath = path.join(config.files.mapPath, file);
 
@@ -135,6 +141,19 @@ export async function sync() {
                 await fs.promises.rename(tempFilePath, finalFilePath);
             }
         }
+        console.log(`压缩完成`);
+        if (extractedFiles.length > 1) {
+            const mergedFileName = `[merged]${extractedFiles[0]}`
+            await mergeVpks(extractedFiles.map(e => path.join(config.files.mapPath, e)), path.join(config.files.mapPath, mergedFileName))
+            extractedFiles.forEach(e => {
+                fs.promises.rm(path.join(config.files.mapPath, e)).catch(e => { console.log('[WARN] 未能删除非 VPK 文件 ' + e) })
+            })
+            extractedFiles = [mergedFileName]
+            console.log(`合并完成\n`);
+        } else {
+            console.log(`跳过合并\n`);
+        }
+
 
         // 5. 更新元数据
         metadata.downloaded_maps.push({
@@ -143,7 +162,6 @@ export async function sync() {
             extractedFiles, // 保存解压出的文件名，供下次删除使用
         });
 
-        console.log(`解压完成\n`);
         await putMetadata(metadata);
     }
 
