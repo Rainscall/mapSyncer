@@ -142,8 +142,9 @@ export async function sync() {
             }
         }
         console.log(`压缩完成`);
+
         if (extractedFiles.length > 1) {
-            const mergedFileName = `[merged]${extractedFiles[0]}`
+            const mergedFileName = `[merged]${path.basename(key).replace(/^【map】|\.zip$/ig, '')}.vpk`
             await mergeVpks(extractedFiles.map(e => path.join(config.files.mapPath, e)), path.join(config.files.mapPath, mergedFileName))
             extractedFiles.forEach(e => {
                 fs.promises.rm(path.join(config.files.mapPath, e)).catch(e => { console.log('[WARN] 未能删除非 VPK 文件 ' + e) })
