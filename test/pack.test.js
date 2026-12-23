@@ -133,7 +133,7 @@ for (const store of [false, true]) {
         // 只有去掉的部分坏了也要发现: 说明整个包不可信
         writeFileSync(zip, buildZip({ 'a.vpk': buildVpk(FILES) }, { store, corrupt: true }));
         const [entry] = await listVpks(zip);
-        await assert.rejects(pack([{ name: 'a.vpk', size: entry.size, open: () => openEntry(zip, entry) }], { directory, mergedName: 'x.vpk' }), { name: 'ZipError' });
+        await assert.rejects(pack([{ name: 'a.vpk', size: entry.size, open: () => openEntry(zip, entry) }], { directory, mergedName: 'x.vpk' }), { name: 'DamagedZipError' });
     });
 }
 
@@ -142,14 +142,14 @@ test('整个 VPK 都被去掉时, 也会核对 zip', async t => {
     const zip = path.join(directory, 'a.zip');
     writeFileSync(zip, buildZip({ 'a.vpk': buildVpk({ 'materials/a.vtf': 't' }) }, { corrupt: true }));
     const [entry] = await listVpks(zip);
-    await assert.rejects(pack([{ name: 'a.vpk', size: entry.size, open: () => openEntry(zip, entry) }], { directory, mergedName: 'x.vpk' }), { name: 'ZipError' });
+    await assert.rejects(pack([{ name: 'a.vpk', size: entry.size, open: () => openEntry(zip, entry) }], { directory, mergedName: 'x.vpk' }), { name: 'DamagedZipError' });
 });
 
 test('不完整的 zip', async t => {
     const zip = path.join(tempDir(t), 'a.zip');
     for (const bytes of [Buffer.from('<Error/>'), Buffer.from('<Error/>'.repeat(20)), buildZip({ 'a.vpk': buildVpk(FILES) }).subarray(100)]) {
         writeFileSync(zip, bytes);
-        await assert.rejects(listVpks(zip), { name: 'ZipError' });
+        await assert.rejects(listVpks(zip), { name: 'DamagedZipError' });
     }
 });
 
@@ -157,4 +157,12 @@ test('文件名: 去掉路径, 太长就截断', () => {
     assert.equal(safeName('a/b\\c.vpk'), 'a_b_c.vpk');
     const long = safeName(`${'长'.repeat(200)}.vpk`);
     assert.ok(Buffer.byteLength(long) <= 204 && long.endsWith('长.vpk'));
+    // 用来区分的编号不能被截掉
+    assert.ok(safeName(`${'长'.repeat(200)}.vpk`, ' 2').endsWith('长 2.vpk'));
+});
+
+test('名字很长的也能分成几个', async t => {
+    const part = letter => buildVpk({ [`maps/${letter}.bsp`]: letter.repeat(1000) });
+    const outputs = await packAll(t, { 'a.vpk': part('a'), 'b.vpk': part('b') }, { limit: 1500, mergedName: `${'长'.repeat(100)}.vpk` });
+    assert.equal(new Set(outputs.map(([name]) => name)).size, 2);
 });

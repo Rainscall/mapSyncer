@@ -126,6 +126,7 @@ export async function startBackend(t, { maps = [], fault = () => {} } = {}) {
         const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : {};
         const reply = (status, message) => response.setHeader('X-Client-Geo', backend.geo).end(JSON.stringify({ status, message }));
         if (backend.down) return response.writeHead(502).end();
+        if (backend.hang) return backend.hang(response);
 
         if (request.url === '/maps') return reply('SUCCESS', { maps: backend.items() });
         if (request.url === '/storage/nodes') {

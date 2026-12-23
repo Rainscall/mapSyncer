@@ -22,3 +22,5 @@ try {
     console.error(error.message);
     process.exitCode = 1;
 }
+// 连不上后端时, 取消的请求还会占着进程好几秒
+process.exit();

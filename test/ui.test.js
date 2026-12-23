@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
@@ -235,4 +237,69 @@ test('下载速度和剩余时间', () => {
     assert.equal(tracker.remaining(), 4);
     at(4000, 'b', 'download', 1000, 2000);
     assert.deepEqual([tracker.speed, tracker.remaining()], [1000, 1]);
+});
+
+test('几个按键一起到: 后面的接着前面的结果算', async t => {
+    const backend = await startBackend(t, { maps: [map(1, 'aa'), map(2, 'ab'), map(3, 'b')] });
+    const ui = await open(t, createServerDir(t, backend));
+    await ui.see(/已选 0/);
+    await ui.press(`${DOWN} `);
+    await ui.see(/> \[x\] ab/);
+    assert.match(ui.screen, /\[ \] aa/);
+    await ui.press('/b\t');
+    await ui.see(/搜索: b /);
+});
+
+test('同步完时后端断了: 列表照样是同步之后的', async t => {
+    const backend = await startBackend(t, { maps: [map(1, 'a')] });
+    const server = createServerDir(t, backend);
+    server.select('a');
+    const ui = await open(t, server);
+    await ui.see(/待下载 1 张/);
+    await ui.press('\r', '\r');
+    await ui.see(/同步完成/);
+    backend.down = true;
+    await ui.press('\r');
+    await ui.see(/\[x\] a +已安装/);
+});
+
+test('第一次用就导出名单', async t => {
+    const backend = await startBackend(t, { maps: [map(1, 'a'), map(2, 'b')] });
+    const server = createServerDir(t, backend);
+    const ui = await open(t, server);
+    await ui.see(/已选 0/);
+    assert.equal(existsSync(path.dirname(server.metadata)), false);
+    await ui.press('a', 'e', '\r');
+    await ui.see(/已存到/);
+    assert.equal(readFileSync(path.join(path.dirname(server.metadata), 'maps.txt'), 'utf8'), 'a\nb');
+});
+
+test('记录写不进去: 说明原因, 选择还在', async t => {
+    const backend = await startBackend(t, { maps: [map(1, 'a')] });
+    const server = createServerDir(t, backend);
+    // 目录的位置上是一个文件
+    writeFileSync(path.dirname(server.metadata), '');
+    const ui = await open(t, server);
+    await ui.see(/已选 0/);
+    for (const steps of [[' ', '\r', '\r'], ['\r', DOWN, '\r'], ['n', '\r']]) {
+        await ui.press(...steps);
+        await ui.see(/保存失败: [\s\S]*同步/);
+        assert.match(ui.screen, /已选 1/);
+    }
+    rmSync(path.dirname(server.metadata));
+    mkdirSync(path.dirname(server.metadata));
+    await ui.press('\r', DOWN, '\r');
+    await ui.see(/已保存/);
+});
+
+test('还在加载就退出: 不等网络', async t => {
+    const backend = await startBackend(t, { maps: [] });
+    let closed = 0;
+    backend.hang = response => response.on('close', () => { closed++; });
+    const ui = await open(t, createServerDir(t, backend));
+    await ui.see(/正在加载/);
+    await ui.press('q');
+    await ui.exited();
+    for (let i = 0; i < 100 && closed < 2; i++) await sleep(10);
+    assert.equal(closed, 2);
 });

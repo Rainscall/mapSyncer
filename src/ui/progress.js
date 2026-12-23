@@ -45,8 +45,9 @@ export function createTracker(now = Date.now) {
     return tracker;
 }
 
-/** @param {{ context: object, columns: number, height: number, onDone: () => void }} props */
+/** @param {{ context: object, columns: number, height: number, onDone: (maps?: object[]) => void }} props maps 是同步时拿到的列表 */
 export function SyncScreen({ context, columns, height, onDone }) {
+    const leave = () => onDone(tracker.plan?.maps);
     const [, redraw] = useState(0);
     const [stopping, setStopping] = useState(false);
     const [outcome, setOutcome] = useState(null);
@@ -73,10 +74,10 @@ export function SyncScreen({ context, columns, height, onDone }) {
         controller.abort();
     };
     useInput((input, key) => {
-        const leave = key.escape || input === 'q' || (key.ctrl && input === 'c');
+        const quit = key.escape || input === 'q' || (key.ctrl && input === 'c');
         if (outcome) {
-            if (leave || key.return) onDone();
-        } else if (leave) stop();
+            if (quit || key.return) leave();
+        } else if (quit) stop();
     });
 
     const { plan, current, log, speed } = tracker;
@@ -98,7 +99,7 @@ export function SyncScreen({ context, columns, height, onDone }) {
             <//>` : html`<${Text} dimColor>正在检查…<//>`)}
         ${outcome?.error && html`<${Text} color="red">${outcome.error.message}<//>`}
         ${outcome?.result && html`<${Summary} result=${outcome.result} />`}
-        <${Box} marginTop=${1}><${Buttons} items=${[outcome ? { hint: '回车', label: '返回', onClick: onDone } : { hint: 'Esc', label: '停止', onClick: stop }]} /><//>
+        <${Box} marginTop=${1}><${Buttons} items=${[outcome ? { hint: '回车', label: '返回', onClick: leave } : { hint: 'Esc', label: '停止', onClick: stop }]} /><//>
     <//>`;
 }
 

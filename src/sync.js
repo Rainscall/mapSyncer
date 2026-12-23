@@ -9,8 +9,8 @@ import { download } from './download.js';
 import { nameOf } from './format.js';
 import { lock } from './lock.js';
 import { fileSource, pack, requireSpace, safeName } from './pack.js';
-import { VpkError, crcOf, isUnused, keyOf, readVpk } from './vpk.js';
-import { ZipError, listVpks, openEntry } from './zip.js';
+import { DamagedVpkError, VpkError, crcOf, isUnused, keyOf, readVpk } from './vpk.js';
+import { DamagedZipError, ZipError, listVpks, openEntry } from './zip.js';
 
 /**
  * @typedef {import('./api.js').MapItem} MapItem
@@ -23,11 +23,14 @@ export function checkMapPath(mapPath) {
     if (!existsSync(path.dirname(mapPath))) throw new Error(`找不到 ${path.dirname(mapPath)}, 请检查 config.js 里的 mapPath`);
 }
 
+/** 装完整了, 文件也都在 */
+const isIntact = (installed, mapPath) => Boolean(installed.versionTag) && installed.files.every(file => existsSync(path.join(mapPath, file)));
+
 /** @returns {MapStatus} */
 export function statusOf(state, map, mapPath) {
     const installed = state.installed[map.installKey];
     if (!installed) return 'none';
-    if (!installed.versionTag || installed.files.some(file => !existsSync(path.join(mapPath, file)))) return 'broken';
+    if (!isIntact(installed, mapPath)) return 'broken';
     return installed.versionTag === map.versionTag ? 'installed' : 'update';
 }
 
@@ -47,7 +50,7 @@ export function planSync(state, maps, mapPath) {
     return {
         download: toDownload,
         remove: keys.filter(key => !selected.has(key)),
-        repack: kept.filter(key => !state.installed[key].packed && !downloading.has(key)),
+        repack: kept.filter(key => !state.installed[key].packed && !downloading.has(key) && isIntact(state.installed[key], mapPath)),
         delisted: kept.filter(key => !listed.has(key)),
     };
 }
@@ -75,7 +78,7 @@ async function isLeftover(file, original) {
  *   retryDelay?: number,
  * }} options
  *
- * @typedef {{ type: 'plan', download: number, bytes: number, remove: number, repack: number }
+ * @typedef {{ type: 'plan', maps: MapItem[], download: number, bytes: number, remove: number, repack: number }
  *   | { type: 'progress', name: string, step: 'download' | 'pack' | 'repack', index: number, count: number, done: number, total: number }
  *   | { type: 'done', name: string, action: 'install' | 'update' | 'repack' | 'remove', before?: number, after?: number }
  *   | { type: 'failed', name: string, error: Error }} SyncEvent
@@ -105,8 +108,7 @@ export async function sync({ api, store, mapPath, lockFile, signal, report = () 
         const others = filesOfOthers(key);
         const names = files.map(({ name }) => {
             if (!others.has(name)) return name;
-            const { name: base, ext } = path.parse(name);
-            return safeName(`${base} (${createHash('sha256').update(key).digest('hex').slice(0, 8)})${ext}`);
+            return safeName(name, ` (${createHash('sha256').update(key).digest('hex').slice(0, 8)})`);
         });
         // 先记下来再动文件: 中途断了, 下次会重装, 也知道哪些文件要清理
         store.update(state => {
@@ -133,13 +135,15 @@ export async function sync({ api, store, mapPath, lockFile, signal, report = () 
         report({ type: 'done', name, action: 'remove' });
     }
 
-    /** 旧版遇到中文文件名会放弃压缩, 更早的版本不合并。直接用磁盘上的文件补做, 不用重新下载 */
-    async function repack(key, position) {
+    /**
+     * 旧版遇到中文文件名会放弃压缩, 更早的版本不合并。直接用磁盘上的文件补做, 不用重新下载。
+     * 旧版还可能写出坏的 VPK: 还能下载的 (canDownload) 记成要重装
+     */
+    async function repack(key, canDownload, position) {
         const record = store.read().installed[key];
         const markPacked = () => store.update(state => {
             state.installed[key].packed = true;
         });
-        if (!record.versionTag || record.files.some(file => !existsSync(path.join(mapPath, file)))) return;
 
         const sources = await Promise.all(record.files.map(file => fileSource(path.join(mapPath, file))));
         const readable = [];
@@ -148,6 +152,12 @@ export async function sync({ api, store, mapPath, lockFile, signal, report = () 
                 readable.push(await readVpk(source));
             } catch (error) {
                 if (!(error instanceof VpkError)) throw error;
+                if (error instanceof DamagedVpkError && canDownload) {
+                    store.update(state => {
+                        state.installed[key].versionTag = null;
+                    });
+                    return;
+                }
             }
         }
         if (readable.length < 2 && !readable.some(({ entries }) => entries.some(isUnused))) return markPacked();
@@ -171,31 +181,41 @@ export async function sync({ api, store, mapPath, lockFile, signal, report = () 
     const partName = map => `${map.id}-${createHash('sha256').update(map.versionTag).digest('hex').slice(0, 16)}.zip`;
 
     async function fetchAndInstall(map, position) {
-        const name = nameOf(map);
         const zip = path.join(workPath, partName(map));
-        const onProgress = step => (done, total) => report({ type: 'progress', name, step, ...position, done, total });
+        const onProgress = step => (done, total) => report({ type: 'progress', name: nameOf(map), step, ...position, done, total });
         const have = (await stat(zip).catch(() => null))?.size ?? 0;
         await requireSpace(workPath, map.size - have);
-        await download(api, map, zip, { node: store.read().node, signal, onProgress: onProgress('download'), retryDelay });
-
-        let files;
-        let sources;
+        const joined = await download(api, map, zip, { node: store.read().node, signal, onProgress: onProgress('download'), retryDelay });
         try {
-            const vpks = await listVpks(zip);
-            if (!vpks.length) throw new ZipError('压缩包里没有 VPK');
-            sources = vpks.map(entry => ({ name: entry.name, size: entry.size, open: () => openEntry(zip, entry) }));
-            await emptyStage();
-            files = await pack(sources, {
-                directory: stagePath,
-                mergedName: `[merged]${path.posix.basename(map.objectKey).replace(/^【Map】|\.zip$/gi, '')}.vpk`,
-                signal,
-                onProgress: onProgress('pack'),
-            });
+            await installZip(map, zip, onProgress('pack'));
         } catch (error) {
-            // 下来的包是坏的, 留着也没用
-            if (error instanceof ZipError) await rm(zip, { force: true });
-            throw error;
+            signal?.throwIfAborted();
+            // 留着会占住空间, 后面的地图也跟着装不下
+            await rm(zip, { force: true });
+            // 分几次下的, 可能是拼到一起对不上: 从头再下一次
+            if (!joined || !(error instanceof DamagedZipError)) throw error;
+            await download(api, map, zip, { node: store.read().node, signal, onProgress: onProgress('download'), retryDelay });
+            try {
+                await installZip(map, zip, onProgress('pack'));
+            } finally {
+                if (!signal?.aborted) await rm(zip, { force: true });
+            }
         }
+        await rm(zip, { force: true });
+    }
+
+    async function installZip(map, zip, onProgress) {
+        const name = nameOf(map);
+        const vpks = await listVpks(zip);
+        if (!vpks.length) throw new ZipError('压缩包里没有 VPK');
+        const sources = vpks.map(entry => ({ name: entry.name, size: entry.size, open: () => openEntry(zip, entry) }));
+        await emptyStage();
+        const files = await pack(sources, {
+            directory: stagePath,
+            mergedName: `[merged]${path.posix.basename(map.objectKey).replace(/^【Map】|\.zip$/gi, '')}.vpk`,
+            signal,
+            onProgress,
+        });
 
         const updating = Boolean(store.read().installed[map.installKey]);
         const names = await install(map.installKey, { name, versionTag: map.versionTag }, files);
@@ -205,23 +225,12 @@ export async function sync({ api, store, mapPath, lockFile, signal, report = () 
             const file = path.join(mapPath, safeName(source.name));
             if (!inUse.has(safeName(source.name)) && existsSync(file) && await isLeftover(file, source)) await rm(file);
         }
-        await rm(zip, { force: true });
 
         const before = sources.reduce((sum, source) => sum + source.size, 0);
         const after = files.reduce((sum, file) => sum + file.size, 0);
         result[updating ? 'updated' : 'installed']++;
         result.saved += before - after;
         report({ type: 'done', name, action: updating ? 'update' : 'install', before, after });
-    }
-
-    /** 坏了的包重新下一次: 可能是接着上次的下, 两次拼到一起对不上 */
-    async function retryBadZip(map, position) {
-        try {
-            await fetchAndInstall(map, position);
-        } catch (error) {
-            if (!(error instanceof ZipError)) throw error;
-            await fetchAndInstall(map, position);
-        }
     }
 
     async function attempt(name, task) {
@@ -238,15 +247,21 @@ export async function sync({ api, store, mapPath, lockFile, signal, report = () 
     try {
         const maps = await api.maps(signal);
         await mkdir(workPath, { recursive: true });
-        const plan = planSync(store.read(), maps, mapPath);
+        const listed = new Set(maps.map(map => map.installKey));
         const { installed } = store.read();
-        report({
-            type: 'plan',
-            download: plan.download.length,
-            bytes: plan.download.reduce((sum, map) => sum + map.size, 0),
-            remove: plan.remove.length,
-            repack: plan.repack.length,
-        });
+        let plan;
+        const makePlan = () => {
+            plan = planSync(store.read(), maps, mapPath);
+            report({
+                type: 'plan',
+                maps,
+                download: plan.download.length,
+                bytes: plan.download.reduce((sum, map) => sum + map.size, 0),
+                remove: plan.remove.length,
+                repack: plan.repack.length,
+            });
+        };
+        makePlan();
 
         // 上次没下完、这次用不到了的
         const wanted = new Set(plan.download.map(partName));
@@ -255,16 +270,21 @@ export async function sync({ api, store, mapPath, lockFile, signal, report = () 
         // 先做能腾出空间的
         for (const key of plan.remove) await attempt(installed[key].name, () => remove(key));
         for (const [index, key] of plan.repack.entries()) {
-            await attempt(installed[key].name, () => repack(key, { index: index + 1, count: plan.repack.length }));
+            await attempt(installed[key].name, () => repack(key, listed.has(key), { index: index + 1, count: plan.repack.length }));
         }
+        // 检查出坏的, 这次就一起重新下载
+        if (plan.repack.length) makePlan();
         for (const [index, map] of plan.download.entries()) {
-            await attempt(nameOf(map), () => retryBadZip(map, { index: index + 1, count: plan.download.length }));
+            await attempt(nameOf(map), () => fetchAndInstall(map, { index: index + 1, count: plan.download.length }));
         }
         return result;
     } finally {
-        await rm(stagePath, { recursive: true, force: true });
-        // 没有要接着下的就不留空目录
-        if (existsSync(workPath) && !(await readdir(workPath)).length) await rm(workPath, { recursive: true, force: true });
-        unlock();
+        try {
+            await rm(stagePath, { recursive: true, force: true });
+            // 没有要接着下的就不留空目录
+            if (existsSync(workPath) && !(await readdir(workPath)).length) await rm(workPath, { recursive: true, force: true });
+        } finally {
+            unlock();
+        }
     }
 }

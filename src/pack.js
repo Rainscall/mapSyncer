@@ -23,12 +23,12 @@ export async function fileSource(file) {
     return { name: path.basename(file), size, open: () => createReadStream(file, { highWaterMark: 1024 * 1024 }) };
 }
 
-/** 去掉文件名里不能有的字符, 太长就截断 (ext4 的上限是 255 字节) */
-export function safeName(name) {
+/** 去掉文件名里不能有的字符, 太长就截断 (ext4 的上限是 255 字节)。suffix 加在扩展名前面, 不会被截掉 */
+export function safeName(name, suffix = '') {
     const { name: base, ext } = path.parse(name.replace(/[/\\\x00-\x1f]/g, '_'));
     const letters = [...base];
     while (Buffer.byteLength(letters.join('')) > MAX_NAME_BYTES) letters.pop();
-    return letters.join('') + ext;
+    return letters.join('') + suffix + ext;
 }
 
 /** 几个 VPK 里有同一个文件时, 留排在最后的那个 */
@@ -71,11 +71,10 @@ export async function planOutputs(sources, mergedName, limit = MAX_VPK) {
         }
     }
 
-    const { name: base, ext } = path.parse(mergedName);
     const groups = groupParts(pickEntries(parts).filter(part => part.entries.length), limit);
     const outputs = groups.map((group, index) => {
         const { head, copies, size } = layout(group);
-        const merged = safeName(index ? `${base} ${index + 1}${ext}` : mergedName);
+        const merged = safeName(mergedName, index ? ` ${index + 1}` : '');
         return {
             name: parts.length === 1 ? safeName(parts[0].source.name) : merged,
             size,

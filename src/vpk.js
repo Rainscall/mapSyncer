@@ -13,9 +13,13 @@ const MAX_TREE = 64 * 1024 * 1024;
 /** 专用服务器不渲染也不放声音: 贴图、音频, 以及地图源文件 (和网页端打包时去掉的一致) */
 const SERVER_UNUSED = new Set(['vtf', 'wav', 'mp3', 'vmf', 'vmx']);
 
-/** 不是能处理的 VPK: v2、分卷或者损坏。这样的原样使用 */
+/** 处理不了的 VPK: v2、分卷或者损坏。这样的原样使用 */
 export class VpkError extends Error {
     name = 'VpkError';
+}
+
+export class DamagedVpkError extends VpkError {
+    name = 'DamagedVpkError';
 }
 
 /**
@@ -38,10 +42,10 @@ export const crcOf = entry => entry.record.readUInt32LE(0);
 
 /** 数据区从哪里开始 (文件头 + 目录树) */
 function dataStartOf(head, size) {
-    if (head.readUInt32LE(0) !== SIGNATURE) throw new VpkError('不是 VPK 文件');
+    if (head.readUInt32LE(0) !== SIGNATURE) throw new DamagedVpkError('不是 VPK 文件');
     if (head.readUInt32LE(4) !== 1) throw new VpkError(`不支持 v${head.readUInt32LE(4)} 的 VPK`);
     const treeSize = head.readUInt32LE(8);
-    if (treeSize > MAX_TREE || HEADER_SIZE + treeSize > size) throw new VpkError('VPK 目录损坏');
+    if (treeSize > MAX_TREE || HEADER_SIZE + treeSize > size) throw new DamagedVpkError('VPK 目录损坏');
     return HEADER_SIZE + treeSize;
 }
 
@@ -50,7 +54,7 @@ export function parseTree(tree, dataSize) {
     let pos = 0;
     const text = () => {
         const end = tree.indexOf(0, pos);
-        if (end < 0) throw new VpkError('VPK 目录损坏');
+        if (end < 0) throw new DamagedVpkError('VPK 目录损坏');
         const value = tree.toString('latin1', pos, end);
         pos = end + 1;
         return value;
@@ -60,14 +64,14 @@ export function parseTree(tree, dataSize) {
     for (let extension; (extension = text()); ) {
         for (let folder; (folder = text()); ) {
             for (let name; (name = text()); ) {
-                if (pos + RECORD_SIZE > tree.length) throw new VpkError('VPK 目录损坏');
+                if (pos + RECORD_SIZE > tree.length) throw new DamagedVpkError('VPK 目录损坏');
                 const end = pos + RECORD_SIZE + tree.readUInt16LE(pos + 4);
                 const archive = tree.readUInt16LE(pos + 6);
                 const offset = tree.readUInt32LE(pos + 8);
                 const length = tree.readUInt32LE(pos + 12);
-                if (tree.readUInt16LE(pos + 16) !== TERMINATOR || end > tree.length) throw new VpkError('VPK 目录损坏');
+                if (tree.readUInt16LE(pos + 16) !== TERMINATOR || end > tree.length) throw new DamagedVpkError('VPK 目录损坏');
                 if (length && archive !== ARCHIVE_SELF) throw new VpkError('不支持分卷的 VPK');
-                if (length && offset + length > dataSize) throw new VpkError('VPK 不完整');
+                if (length && offset + length > dataSize) throw new DamagedVpkError('VPK 不完整');
                 entries.push({ extension, folder, name, record: tree.subarray(pos, end), offset, length });
                 pos = end;
             }
@@ -82,7 +86,7 @@ export function parseTree(tree, dataSize) {
  * @returns {Promise<{ entries: VpkEntry[], dataStart: number }>}
  */
 export async function readVpk(source) {
-    if (source.size < HEADER_SIZE) throw new VpkError('不是 VPK 文件');
+    if (source.size < HEADER_SIZE) throw new DamagedVpkError('不是 VPK 文件');
     let head = Buffer.alloc(0);
     let dataStart = null;
     const pending = [];
@@ -96,7 +100,7 @@ export async function readVpk(source) {
         dataStart ??= dataStartOf(head, source.size);
         if (length >= dataStart) break;
     }
-    if (dataStart === null || length < dataStart) throw new VpkError('VPK 不完整');
+    if (dataStart === null || length < dataStart) throw new DamagedVpkError('VPK 不完整');
     return { entries: parseTree(head.subarray(HEADER_SIZE, dataStart), source.size - dataStart), dataStart };
 }
 

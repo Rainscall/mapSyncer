@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -68,13 +70,15 @@ test('一个节点不行换下一个; 都不行就跳过这张, 旧版还在, �
     assert.equal(statusOf(server.store.read(), next.backend.items()[0], server.mapPath), 'update');
 });
 
-test('下到坏包: 删掉重新下一次, 还是坏的就算失败, 不留垃圾', async t => {
+test('下到坏包就算失败, 不留垃圾; 分几次下的, 从头再下一次', async t => {
     const good = one(1, 'a');
     const bad = { ...good, zip: buildZip({ 'a.vpk': simple('a') }, { corrupt: true }) };
-    const { server } = await setup(t, [bad]);
+    const { backend, server } = await setup(t, [bad]);
     server.select('a');
     const result = await server.sync();
     assert.match(result.failed[0].error.message, /校验值/);
+    // 一次下完的还是坏的, 说明节点上的就是坏的, 不用再下
+    assert.equal(backend.requests.length, 1);
     assert.deepEqual(server.list(), []);
     assert.deepEqual(server.store.read().installed, {});
 
@@ -141,6 +145,14 @@ test('两张地图的 VPK 同名: 各装各的, 删一张不影响另一张', as
     assert.ok('maps/b.bsp' in server.read(file));
 });
 
+test('同名而且名字很长: 也不会互相盖掉', async t => {
+    const same = (id, name) => ({ id, name, zip: buildZip({ [`${'长'.repeat(80)}.vpk`]: simple(name) }) });
+    const { server } = await setup(t, [same(1, 'a'), same(2, 'b'), same(3, 'c')]);
+    server.select('a', 'b', 'c');
+    await server.sync();
+    assert.equal(server.list().length, 3);
+});
+
 test('旧版留下的记录: 不重新下载, 没压缩成的在本地补上, 没合并的合并', async t => {
     const maps = [one(1, '好的'), one(2, '中文名', { [`materials/${GBK_MAP}.vtf`]: 'ttt' }), one(3, '两卷')];
     const { backend, server } = await setup(t, maps);
@@ -163,6 +175,33 @@ test('旧版留下的记录: 不重新下载, 没压缩成的在本地补上, �
     assert.equal(readFileSync(path.join(path.dirname(server.metadata), 'metadata.v1.json'), 'utf8'), before);
     assert.equal(server.store.read().node, 'r2');
     assert.equal((await server.sync()).repacked, 0);
+});
+
+test('旧版写坏的 VPK: 还能下载的重新装, 下架的留着', async t => {
+    const { backend, server } = await setup(t, [one(1, 'a')]);
+    const whole = simple('a');
+    writeFileSync(path.join(server.mapPath, 'a.vpk'), whole.subarray(0, -10));
+    writeFileSync(path.join(server.mapPath, 'gone.vpk'), whole.subarray(0, -10));
+    const old = (name, ETag, file) => ({ key: `maps/【Map】${name}.zip`, ETag, extractedFiles: [file] });
+    mkdirSync(path.dirname(server.metadata), { recursive: true });
+    writeFileSync(server.metadata, JSON.stringify({ downloaded_maps: [old('a', '"tag-1"', 'a.vpk'), old('gone', '"x"', 'gone.vpk'), old('没有版本', null, 'gone.vpk')] }));
+
+    const result = await server.sync();
+    assert.deepEqual([backend.requests.length, result.updated, result.failed], [1, 1, []]);
+    assert.deepEqual(server.list(), ['gone.vpk', '【Map】a.vpk']);
+    // 之后就是最新的了, 不会一直提示要检查
+    const plan = planSync(server.store.read(), backend.items(), server.mapPath);
+    assert.deepEqual([plan.download, plan.repack], [[], []]);
+});
+
+test('装不了的包: 只下一次, 也不占着空间', async t => {
+    const v2 = letter => buildVpk({ 'materials/a.vtf': letter }, { version: 2 });
+    const { backend, server } = await setup(t, [{ id: 1, name: '没有', zip: buildZip({ 'readme.txt': Buffer.from('x') }) }, { id: 2, name: '同名', zip: buildZip({ 'x/a.vpk': v2('1'), 'y/a.vpk': v2('2') }) }]);
+    server.select('没有', '同名');
+    const result = await server.sync();
+    assert.deepEqual(result.failed.map(({ error }) => error.message), ['压缩包里没有 VPK', '压缩包里有同名的 VPK']);
+    assert.equal(backend.requests.length, 2);
+    assert.deepEqual(readdirSync(server.mapPath), []);
 });
 
 test('旧版合并时崩溃留下的分卷: 装好之后清掉; 名字一样但内容不同的不动', async t => {
@@ -201,10 +240,18 @@ test('后端连不上: 报错, 什么都不动', async t => {
 test('同时只能有一个在同步; 上次没正常退出留下的锁不算', async t => {
     const { server } = await setup(t, [one(1, 'a')]);
     mkdirSync(path.dirname(server.lockFile), { recursive: true });
-    writeFileSync(server.lockFile, String(process.ppid));
-    await assert.rejects(server.sync(), /正在同步/);
-    writeFileSync(server.lockFile, '999999999');
+    const other = spawn(process.execPath, ['--input-type=module', '-e', `import { lock } from './src/lock.js'; lock(process.argv[1]); console.log('locked'); setInterval(() => {}, 1000);`, server.lockFile], { cwd: path.join(import.meta.dirname, '..') });
+    t.after(() => other.kill());
+    await once(other.stdout, 'data');
+    await assert.rejects(server.sync(), error => error.message.includes(`进程 ${other.pid}`) && error.message.includes(server.lockFile));
+    other.kill('SIGKILL');
+    await once(other, 'exit');
     await server.sync();
+    // 重启之后, 同一个进程号是别的程序了; 或者锁只写了一半
+    for (const content of [JSON.stringify({ pid: process.ppid, start: 'another boot 1' }), '{"pid":', '']) {
+        writeFileSync(server.lockFile, content);
+        await server.sync();
+    }
 });
 
 test('地图目录写错了就报错, 不会自己建一个', async t => {

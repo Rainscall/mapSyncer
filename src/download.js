@@ -7,11 +7,11 @@ import { USER_AGENT } from './api.js';
 const ATTEMPTS = 3;
 const STALL = 30_000;
 
-/** 接着已经下好的部分, 把剩下的写进 file */
+/** 接着已经下好的部分, 把剩下的写进 file。@returns {Promise<number>} 从哪里开始下的 */
 async function fetchRest(url, file, size, { signal, stall, onProgress }) {
     let start = (await stat(file).catch(() => null))?.size ?? 0;
     if (start > size) start = 0;
-    if (start === size) return;
+    if (start === size) return start;
 
     // 超过 30 秒没有新数据就算断了
     const stalled = new AbortController();
@@ -45,6 +45,7 @@ async function fetchRest(url, file, size, { signal, stall, onProgress }) {
             onProgress?.(done += chunk.length, size);
         }
         if (done !== size) throw new Error('下载中断');
+        return start;
     } catch (error) {
         if (stalled.signal.aborted) throw stalled.signal.reason;
         throw error;
@@ -60,6 +61,7 @@ async function fetchRest(url, file, size, { signal, stall, onProgress }) {
  * @param {string} file 已经有一部分时接着下, 失败时留着下次用
  * @param {{ node?: string | null, signal?: AbortSignal, onProgress?: (done: number, total: number) => void }} options
  *   node: 用户选的节点, 没选或者已经没有了就用推荐的
+ * @returns {Promise<boolean>} 是不是分几次下、拼起来的
  */
 export async function download(api, map, file, { node: chosen, signal, onProgress, stall = STALL, retryDelay = 1000 }) {
     // 每张地图都重新要一次: 管理员可能刚改过节点
@@ -70,8 +72,7 @@ export async function download(api, map, file, { node: chosen, signal, onProgres
         for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
             const before = (await stat(file).catch(() => null))?.size ?? 0;
             try {
-                await fetchRest(await api.downloadUrl(node, map.objectKey, signal), file, map.size, { signal, stall, onProgress });
-                return;
+                return await fetchRest(await api.downloadUrl(node, map.objectKey, signal), file, map.size, { signal, stall, onProgress }) > 0;
             } catch (error) {
                 signal?.throwIfAborted();
                 if (error.code === 'ENOSPC') {

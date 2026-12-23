@@ -46,45 +46,53 @@ function place({ at, top }, count, height) {
  * @param {{
  *   rows: object[], selected: Set<string>, height: number,
  *   view: { query: string, searching: boolean, filter: string, at: number, top: number },
+ *   latest: () => { view: object, rows: object[] },
  *   setView: (change: (view: object) => object) => void, onToggle: (row: object) => void,
  *   status: string, actions: { hint: string, label: string, input: string, key?: object }[], onKey: (input: string, key: object) => void,
- * }} props rows 是筛选过的; onKey 收到这里不处理的按键; actions 是底部的按钮, 点了等于按那个键
+ * }} props rows 是筛选过的; latest 是现在的, 几个按键一起到时, 画面还没更新, view 和 rows 是旧的; onKey 收到这里不处理的按键; actions 是底部的按钮, 点了等于按那个键
  */
-export function MapList({ rows, selected, height, view, setView, onToggle, status, actions, onKey }) {
+export function MapList({ rows, selected, height, view, latest, setView, onToggle, status, actions, onKey }) {
     const { query, searching, filter } = view;
     const { at, top } = place(view, rows.length, height);
-    // 按键和滚轮会几个一起到, 每次都要接着上一次的位置算
-    const move = change => setView(view => {
+    const move = change => {
+        const { view, rows } = latest();
         const now = place(view, rows.length, height);
-        return place({ ...now, ...change(now) }, rows.length, height);
-    });
-    const search = change => setView(({ query }) => ({ query: change(query), at: 0, top: 0 }));
+        setView(() => place({ ...now, ...change(now, rows.length) }, rows.length, height));
+    };
+    const search = change => setView(({ query }) => ({ query: change(query).replace(/[\x00-\x1f]/g, ''), at: 0, top: 0 }));
     const showFilter = filter => setView(() => ({ filter, at: 0, top: 0 }));
 
     function handle(input, key) {
+        const { view, rows } = latest();
+        const { query, searching, filter } = view;
         if (key.upArrow) move(({ at }) => ({ at: at - 1 }));
         else if (key.downArrow) move(({ at }) => ({ at: at + 1 }));
         else if (key.pageUp) move(({ at, top }) => ({ at: at - height, top: top - height }));
         else if (key.pageDown) move(({ at, top }) => ({ at: at + height, top: top + height }));
         else if (key.home) move(() => ({ at: 0 }));
-        else if (key.end) move(() => ({ at: rows.length }));
+        else if (key.end) move((_, count) => ({ at: count }));
         else if (key.ctrl) onKey(input, key);
         else if (key.tab) showFilter(FILTERS[(FILTERS.indexOf(filter) + (key.shift ? FILTERS.length - 1 : 1)) % FILTERS.length]);
         else if (searching) {
             if (key.return) setView(() => ({ searching: false }));
             else if (key.escape) setView(() => ({ searching: false, query: '', at: 0, top: 0 }));
             else if (key.backspace || key.delete) search(query => [...query].slice(0, -1).join(''));
-            else if (!key.meta) search(query => query + input.replace(/[\x00-\x1f]/g, ''));
-        } else if (input.startsWith('/')) setView(({ query }) => ({ searching: true, query: query + input.slice(1) })); // 打得快时几个字会一起到
-        else if (key.escape && query) search(() => '');
-        else if (input === ' ') rows[at] && onToggle(rows[at]);
-        else onKey(input, key);
+            else if (!key.meta) search(query => query + input);
+        } else if (input.startsWith('/')) {
+            setView(() => ({ searching: true }));
+            // 打得快时几个字会一起到
+            if (input.length > 1) search(query => query + input.slice(1));
+        } else if (key.escape && query) search(() => '');
+        else if (input === ' ') {
+            const row = rows[place(view, rows.length, height).at];
+            if (row) onToggle(row);
+        } else onKey(input, key);
     }
     useInput(handle);
 
     // 滚轮只滚列表, 光标出了画面才跟着动
-    const scroll = direction => move(({ at, top }) => {
-        const next = Math.max(0, Math.min(top + direction * WHEEL_ROWS, rows.length - height));
+    const scroll = direction => move(({ at, top }, count) => {
+        const next = Math.max(0, Math.min(top + direction * WHEEL_ROWS, count - height));
         return { top: next, at: Math.max(next, Math.min(at, next + height - 1)) };
     });
 

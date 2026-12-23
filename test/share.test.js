@@ -12,5 +12,5 @@ test('分享名单', async t => {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     t.after(() => server.close());
     const endpoint = `http://127.0.0.1:${server.address().port}`;
-    assert.equal(await shareText('甲\n乙', endpoint), `${endpoint}/raw/abc123`);
+    assert.equal(await shareText('甲\n乙', new AbortController().signal, endpoint), `${endpoint}/raw/abc123`);
 });

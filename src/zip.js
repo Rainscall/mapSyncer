@@ -12,8 +12,14 @@ const STORED = 0;
 const DEFLATE = 8;
 const CHUNK = 1024 * 1024;
 
+/** 这个包装不了 */
 export class ZipError extends Error {
     name = 'ZipError';
+}
+
+/** 包坏了: 可能是下载出了问题, 重新下也许就好了 */
+export class DamagedZipError extends ZipError {
+    name = 'DamagedZipError';
 }
 
 const utf8 = new TextDecoder('utf-8', { fatal: true });
@@ -31,7 +37,7 @@ function decodeName(bytes) {
 async function readAt(handle, position, length) {
     const buffer = Buffer.alloc(length);
     const { bytesRead } = await handle.read(buffer, 0, length, position);
-    if (bytesRead < length) throw new ZipError('zip 不完整');
+    if (bytesRead < length) throw new DamagedZipError('zip 不完整');
     return buffer;
 }
 
@@ -53,18 +59,18 @@ export async function listVpks(file) {
         const tail = await readAt(handle, Math.max(0, size - 22 - 0xffff), Math.min(size, 22 + 0xffff));
         let end = tail.length - 22;
         while (end >= 0 && tail.readUInt32LE(end) !== END_OF_DIRECTORY) end--;
-        if (end < 0) throw new ZipError('不是 zip 文件');
+        if (end < 0) throw new DamagedZipError('不是 zip 文件');
 
         const count = tail.readUInt16LE(end + 10);
         const directorySize = tail.readUInt32LE(end + 12);
         const directoryOffset = tail.readUInt32LE(end + 16);
         if (count === 0xffff || directorySize === 0xffffffff || directoryOffset === 0xffffffff) throw new ZipError('不支持 ZIP64');
-        if (directoryOffset + directorySize > size) throw new ZipError('zip 不完整');
+        if (directoryOffset + directorySize > size) throw new DamagedZipError('zip 不完整');
         const directory = await readAt(handle, directoryOffset, directorySize);
 
         const vpks = [];
         for (let i = 0, pos = 0; i < count; i++) {
-            if (pos + 46 > directory.length || directory.readUInt32LE(pos) !== DIRECTORY_ENTRY) throw new ZipError('zip 目录损坏');
+            if (pos + 46 > directory.length || directory.readUInt32LE(pos) !== DIRECTORY_ENTRY) throw new DamagedZipError('zip 目录损坏');
             const nameEnd = pos + 46 + directory.readUInt16LE(pos + 28);
             const path = decodeName(directory.subarray(pos + 46, nameEnd)).replaceAll('\\', '/');
             const name = path.slice(path.lastIndexOf('/') + 1);
@@ -87,7 +93,7 @@ export async function listVpks(file) {
     }
 }
 
-/** 解压一个文件。读到最后会核对大小和 CRC, 对不上就抛 ZipError; 中途不要了直接停下就行 */
+/** 解压一个文件。读到最后会核对大小和 CRC, 对不上就抛 DamagedZipError; 中途不要了直接停下就行 */
 export async function* openEntry(file, entry) {
     if (entry.encrypted) throw new ZipError('不支持加密的 zip');
     if (entry.method !== STORED && entry.method !== DEFLATE) throw new ZipError('不支持的压缩方式');
@@ -99,7 +105,7 @@ export async function* openEntry(file, entry) {
     } finally {
         await handle.close();
     }
-    if (header.readUInt32LE(0) !== LOCAL_HEADER) throw new ZipError('zip 已损坏');
+    if (header.readUInt32LE(0) !== LOCAL_HEADER) throw new DamagedZipError('zip 已损坏');
 
     let size = 0;
     let crc = 0;
@@ -116,9 +122,9 @@ export async function* openEntry(file, entry) {
                 yield chunk;
             }
         } catch (error) {
-            if (error.code?.startsWith('Z_')) throw new ZipError('zip 已损坏', { cause: error });
+            if (error.code?.startsWith('Z_')) throw new DamagedZipError('zip 已损坏', { cause: error });
             throw error;
         }
     }
-    if (size !== entry.size || crc !== entry.crc) throw new ZipError('zip 已损坏: 内容和校验值对不上');
+    if (size !== entry.size || crc !== entry.crc) throw new DamagedZipError('zip 已损坏: 内容和校验值对不上');
 }
